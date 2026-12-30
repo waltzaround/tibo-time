@@ -30,7 +30,7 @@ async function setup(t: TestContext): Promise<Env> {
   }));
   t.after(() => mf.dispose());
   const db = await mf.getD1Database("DB");
-  for (const migration of ["0001_initial.sql", "0002_luna_analysis.sql", "0003_post_context.sql", "0004_slack_delivery.sql"]) {
+  for (const migration of ["0001_initial.sql", "0002_luna_analysis.sql", "0003_post_context.sql", "0004_slack_delivery.sql", "0005_uncertain_candidates.sql"]) {
     const schema = await readFile(new NodeURL(`../migrations/${migration}`, import.meta.url), "utf8");
     for (const statement of schema.split(";").filter((s) => s.trim())) await db.prepare(statement).run();
   }
@@ -425,4 +425,146 @@ test('Slack-only configuration delivers without requiring Discord',async(t)=>{
 test('notifications require at least one configured destination',async(t)=>{
   const env={...await setup(t),DISCORD_WEBHOOK_URL:undefined};
   await assert.rejects(poll(env,harness().fetcher,now),/missing_notification_webhook/);
+});
+
+const incidentTime = Date.parse("2026-12-30T01:37:03.827Z");
+const promiseTime = Date.parse("2026-12-29T00:58:05.862Z");
+const promiseId = "2137714741552595054";
+const missedId = "2138086935554113935";
+const questionId = "2138064766333804799";
+const priorPromise = {
+  classification: "announced", summary: "Usage will reset tomorrow.", precision: "window",
+  starts_at_local: "2026-12-29T00:00:00", ends_at_local: "2026-12-30T00:00:00",
+  time_zone: "America/Los_Angeles", source_time_text: "tomorrow", assumptions: [],
+};
+const unclear = {classification: "unclear", summary: "Unspecified subject.", precision: "unknown",
+  starts_at_local: null, ends_at_local: null, time_zone: null, source_time_text: null, assumptions: []};
+const missedText = "OK. We're going, will be propagated by 6pm PST. Last one for a bit, make it count and happy holidays to you all. https://t.co/y5lmYA8Vbw";
+
+async function establishIncidentPromise(env: Env, h: ReturnType<typeof harness>) {
+  await poll(env,h.fetcher,promiseTime-600_000);
+  h.setFeed(rss([{id:promiseId,text:"@mgeorgi We will reset again tomorrow"}]));
+  h.setAnalysis(priorPromise);
+  assert.equal((await poll(env,h.fetcher,promiseTime+120_000)).sent,1);
+}
+
+test("December 30 miss alerts tentatively with accurate PST deadline, never as completed", async t => {
+  const env = await setup(t);
+  const h = harness();
+  await establishIncidentPromise(env,h);
+  await env.DB.prepare("UPDATE monitors SET x_user_id='42'").run();
+  let fresh = true;
+  const fetcher: Fetcher = async(input,init)=>{
+    if(new URL(input).hostname!=="api.x.com")return h.fetcher(input,init);
+    return Response.json({data:fresh?[{id:missedId,author_id:"42",text:missedText,referenced_tweets:[{id:questionId,type:"quoted"}]}]:[],
+      includes:{tweets:[{id:questionId,author_id:"42",text:"When is a good time?"}]},meta:{result_count:fresh?1:0}});
+  };
+  const official = {...env,SOURCE:"x" as const,X_BEARER_TOKEN:"test"};
+  h.setAnalysis(unclear); // Reproduce the actual production false negative.
+  const result = await poll(official,fetcher,incidentTime+180_000);
+  assert.equal(result.tentative,1);
+  assert.equal(result.sent,0);
+  assert.equal(result.held,1);
+  const input = JSON.parse(h.analyses[1].input[0].content);
+  assert.equal(input.linked_context[0].text,"When is a good time?");
+  assert.equal(input.recent_reset_evidence[0].id,promiseId);
+  assert.equal(h.sends.length,2);
+  const embed = h.sends[1].body.embeds[0];
+  assert.match(embed.title,/Possible.*unconfirmed/i);
+  assert.doesNotMatch(embed.title,/completed/i);
+  assert.ok(embed.fields.some((f:any)=>f.value.includes("3:00 pm")));
+  const row = await env.DB.prepare("SELECT * FROM alerts WHERE post_id=?").bind(missedId).first();
+  const classification = JSON.parse(String(row?.analysis_json));
+  assert.equal(classification.endsAt,"2026-12-30T02:00:00Z");
+  assert.equal(classification.classification,"possible_reset");
+  assert.equal(row?.sent_at,null);
+  assert.ok(row?.tentative_sent_at);
+  assert.ok(row?.tentative_discord_message_id);
+  fresh=false;
+  await poll(official,fetcher,incidentTime+900_000);
+  assert.equal(h.analyses.length,2);
+  assert.equal(h.sends.length,2);
+  const state=await status(official,incidentTime+900_000);
+  assert.equal(state.heldCandidates,1);
+  assert.equal(state.pendingPosts,0);
+  assert.equal(state.healthy,true);
+});
+
+test("unrelated rollout in recent reset window stays silent and is never reanalyzed",async t=>{
+  const env=await setup(t);
+  const h=harness();
+  await establishIncidentPromise(env,h);
+  h.setFeed(rss([{id:missedId,text:"The new profile feature will be propagated by 6pm PST."}]));
+  h.setAnalysis({...unclear,classification:"not_reset",summary:"Unrelated feature."});
+  assert.equal((await poll(env,h.fetcher,incidentTime+180_000)).dismissed,1);
+  await poll(env,h.fetcher,incidentTime+900_000);
+  assert.equal(h.sends.length,1);
+  assert.equal(h.analyses.length,2);
+});
+
+test("held ambiguous post is reevaluated only on changed reset evidence, then expires",async t=>{
+  const env=await setup(t);
+  const h=harness();
+  await poll(env,h.fetcher,incidentTime-600_000);
+  h.setFeed(rss([{id:missedId,text:"Something is happening later."}]));
+  h.setAnalysis(unclear);
+  assert.equal((await poll(env,h.fetcher,incidentTime+180_000)).held,1);
+  await poll(env,h.fetcher,incidentTime+900_000);
+  assert.equal(h.analyses.length,1);
+  const later=incidentTime+1_200_000;
+  const laterId=snowflake(later);
+  h.setFeed(rss([{id:laterId,text:"A usage reset is coming."}]));
+  h.setAnalysis({...unclear,classification:"announced",summary:"Reset coming."});
+  await poll(env,h.fetcher,later+60_000);
+  h.setFeed(rss([{id:laterId,text:"A usage reset is coming."}]));
+  h.setAnalysis(unclear);
+  await poll(env,h.fetcher,later+660_000);
+  assert.equal(h.analyses.length,3);
+  assert.equal(JSON.parse(h.analyses[2].input[0].content).recent_reset_evidence[0].id,laterId);
+  await poll(env,h.fetcher,later+1_260_000);
+  assert.equal(h.analyses.length,3);
+  await poll(env,h.fetcher,incidentTime+49*3600_000);
+  assert.equal((await status(env,incidentTime+49*3600_000)).heldCandidates,0);
+  assert.equal(h.sends.length,1);
+});
+
+test("tentative Slack failure retries only Slack; later confirmed alert has distinct receipts",async t=>{
+  const env={...await setup(t),SLACK_WEBHOOK_URL:"https://hooks.slack.com/services/T123/B123/test"};
+  const h=harness();
+  let failSlack=false,slackBodies:any[]=[];
+  const fetcher:Fetcher=async(input,init)=>{
+    if(new URL(input).hostname==="hooks.slack.com") {
+      slackBodies.push(JSON.parse(String(init?.body)));
+      return new Response(failSlack?"failed":"ok",{status:failSlack?503:200});
+    }
+    return h.fetcher(input,init);
+  };
+  await poll(env,fetcher,promiseTime-600_000);
+  h.setFeed(rss([{id:promiseId,text:"We will reset again tomorrow"}]));
+  h.setAnalysis(priorPromise);
+  await poll(env,fetcher,promiseTime+120_000);
+  h.setFeed(rss([{id:missedId,text:missedText}]));
+  h.setAnalysis(unclear);
+  failSlack=true;
+  await assert.rejects(poll(env,fetcher,incidentTime+180_000),/slack_http_503/);
+  assert.equal(h.sends.length,2);
+  assert.match(slackBodies[1].text,/Possible.*unconfirmed/i);
+  failSlack=false;
+  await poll(env,fetcher,incidentTime+900_000);
+  assert.equal(h.sends.length,2);
+  assert.equal(slackBodies.length,3);
+  assert.equal(h.analyses.length,2);
+  const later=incidentTime+1_200_000;
+  const laterId=snowflake(later);
+  h.setFeed(rss([{id:laterId,text:"Reset confirmed, the earlier rollout was the usage reset."}]));
+  h.setAnalysis({...unclear,classification:"completed",summary:"Reset confirmed."});
+  await poll(env,fetcher,later+60_000);
+  h.setAnalysis({...unclear,classification:"announced",summary:"Earlier rollout confirmed by new evidence."});
+  await poll(env,fetcher,later+660_000);
+  assert.equal(h.sends.length,4);
+  assert.equal(slackBodies.length,5);
+  const row = await env.DB.prepare("SELECT tentative_discord_message_id, tentative_slack_sent_at, discord_message_id, slack_sent_at, sent_at FROM alerts WHERE post_id=?").bind(missedId).first();
+  for (const value of Object.values(row!)) assert.ok(value);
+  await poll(env,fetcher,later+1_260_000);
+  assert.equal(h.sends.length,4);
 });

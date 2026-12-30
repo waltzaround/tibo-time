@@ -22,7 +22,7 @@ Tibo Time runs on Cloudflare Workers and checks [@thsottiaux](https://x.com/thso
 3. **Figures out the timing** — Interprets dates and times mentioned in posts, including relative references such as "tomorrow at 10am PT".
 4. **Notifies Discord / Slack** — Sends the announcement, original post and any inferred reset timing to your chosen channel.
 
-It also follows linked posts within a conversation, so announcements spread across multiple replies aren't interpreted in isolation.
+It also follows linked posts within a conversation, so announcements spread across multiple replies aren't interpreted in isolation. Up to eight recent, model-classified reset announcements from the same author within 48 hours of the candidate are evaluated separately from verified quote/reply context. A plausible but unconfirmed rollout is labelled **Possible reset rollout (unconfirmed)**; the stated deadline is not proof that usage has refreshed. Unclear candidates are held for up to 48 hours and reassessed only when new reset evidence appears. Explicitly unrelated posts stay dismissed. Tentative and confirmed messages have separate per-destination delivery receipts. Existing historical dismissals are not replayed on upgrade.
 
 Posts explicitly containing the word "reset" always trigger an alert, even if the AI doesn't classify them as an announcement.
 
@@ -126,7 +126,7 @@ Enter your Worker URL and admin token when prompted.
 
 From here you can:
 
-- Check monitoring status
+- Check monitoring status, including the count of held ambiguous candidates
 - Trigger a manual check
 - Send a test notification to Discord or Slack, including a labelled completed-reset demo
 - Check service health
@@ -135,9 +135,9 @@ For webhook tests, the admin client lets you choose Discord or Slack. The authen
 
 The first successful check establishes a baseline, so you won't receive notifications for old posts.
 
-### Upgrading an existing installation for Slack
+### Upgrading an existing installation
 
-Run `npm run db:remote` before `npm run deploy` to add the Slack delivery column (`0004_slack_delivery.sql`). Keep `DISCORD_WEBHOOK_URL` to continue Discord alerts, or remove it from Cloudflare for Slack-only operation. Deployments preserve existing secrets.
+Run `npm run db:remote` before `npm run deploy` to apply unapplied additive migrations, including the Slack delivery column (`0004_slack_delivery.sql`) and the bounded uncertain-candidate state (`0005_uncertain_candidates.sql`). Keep `DISCORD_WEBHOOK_URL` to continue Discord alerts, or remove it from Cloudflare for Slack-only operation. Deployments preserve existing secrets.
 
 ## A few things worth knowing
 

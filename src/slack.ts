@@ -13,7 +13,7 @@ export function slackWebhookUrl(value: string): URL {
 export async function sendSlack(webhook: string, account: string, post: Post | null, fetcher: Fetcher,
   analysis?: ResetAnalysis, displayZone?: string, demo = false): Promise<void> {
   const title = demo ? "🧪 DEMO — ChatGPT / Codex reset completed"
-    : post ? (analysis?.classification === "completed" ? "ChatGPT / Codex reset completed" : "ChatGPT / Codex reset announced")
+    : post ? (analysis?.classification === "possible_reset" ? "Possible ChatGPT / Codex reset rollout (unconfirmed)" : analysis?.classification === "completed" ? "ChatGPT / Codex reset completed" : "ChatGPT / Codex reset announced")
     : "Tibo Time: webhook test";
   const description = demo ? "TEST / DEMO — This demonstrates a completed usage reset. No real reset is being announced."
     : post?.text ?? "Your Slack webhook is working. This is a test message, not a reset announcement.";

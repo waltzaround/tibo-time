@@ -30,12 +30,13 @@ export function analysisFields(analysis: ResetAnalysis, displayZone = "Pacific/A
     const start = format.format(new Date(analysis.startsAt));
     const relative = `<t:${Math.floor(Date.parse(analysis.startsAt) / 1000)}:R>`;
     fields.push({
-      name: analysis.precision === "window" ? "Reset window (inferred)" : `Reset time (inferred${analysis.precision === "approximate" ? ", approximate" : ""})`,
+      name: analysis.classification === "possible_reset" ? "Possible rollout window/time (unconfirmed)" : analysis.precision === "window" ? "Reset window (inferred)" : `Reset time (inferred${analysis.precision === "approximate" ? ", approximate" : ""})`,
       value: analysis.endsAt ? `${start} → ${format.format(new Date(analysis.endsAt))}\n${displayZone}` : `${start}\n${displayZone} · ${relative}`,
     });
   } else {
-    fields.push({ name: "Reset time", value: analysis.classification === "completed" ? "Already completed; exact time not determined." : "Time not stated or unclear." });
+    fields.push({ name: analysis.classification === "possible_reset" ? "Possible reset time" : "Reset time", value: analysis.classification === "completed" ? "Already completed; exact time not determined." : "Time not stated or unclear." });
   }
+  if (analysis.classification === "possible_reset") fields.push({name: "Confidence", value: "Possible reset only. The announcement and actual reset are not confirmed."});
   if (analysis.sourceTimeText) fields.push({ name: "Timing in the post", value: analysis.sourceTimeText.slice(0, 500) });
   if (analysis.assumptions.length) fields.push({ name: "Timing assumptions", value: analysis.assumptions.join("\n").slice(0, 1000) });
   return fields;
@@ -49,10 +50,10 @@ export async function sendDiscord(webhook: string, username: string, post: Post 
       username: "Tibo Time",
       allowed_mentions: { parse: [] },
       embeds: [{
-        title: post ? (analysis?.classification === "completed" ? "ChatGPT / Codex reset completed" : "ChatGPT / Codex reset announced") : "Tibo Time: webhook test",
+        title: post ? (analysis?.classification === "possible_reset" ? "Possible ChatGPT / Codex reset rollout (unconfirmed)" : analysis?.classification === "completed" ? "ChatGPT / Codex reset completed" : "ChatGPT / Codex reset announced") : "Tibo Time: webhook test",
         description: post ? post.text.slice(0, 3800) : "Your Discord webhook is working. This is a test message, not a reset announcement.",
         url: post?.url ?? `https://x.com/${username}`,
-        color: post ? 0x10b981 : 0x64748b,
+        color: post ? (analysis?.classification === "possible_reset" ? 0xf59e0b : 0x10b981) : 0x64748b,
         ...(post ? { timestamp: post.publishedAt } : {}),
         ...(analysis ? { fields: analysisFields(analysis, displayZone) } : {}),
         footer: { text: post ? `@${username} · ${analysis?.model ?? "AI"} interpretation; check the original post` : `Monitoring @${username}` },

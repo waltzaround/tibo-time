@@ -44,6 +44,15 @@ export interface Monitor {
   consecutive_failures: number;
 }
 
+export interface ResetEvidence {
+  id: string;
+  text: string;
+  publishedAt: string;
+  classification: "announced" | "completed";
+  startsAt: string | null;
+  endsAt: string | null;
+}
+
 export interface Alert {
   post_id: string;
   text: string;
@@ -54,10 +63,15 @@ export interface Alert {
   context_json: string | null;
   discord_message_id: string | null;
   slack_sent_at: number | null;
+  held_at: number | null;
+  evidence_key: string | null;
+  tentative_sent_at: number | null;
+  tentative_discord_message_id: string | null;
+  tentative_slack_sent_at: number | null;
 }
 
 export interface ResetAnalysis {
-  classification: "announced" | "completed" | "not_reset" | "unclear";
+  classification: "announced" | "completed" | "not_reset" | "unclear" | "possible_reset";
   summary: string;
   precision: "exact" | "approximate" | "window" | "unknown";
   startsAt: string | null;
